@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/aspire-mcp-server/aspire-mcp-server.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/aspire-mcp-server.Tests/aspire-mcp-server.Tests.csproj" />
+  </Folder>
+</Solution>
