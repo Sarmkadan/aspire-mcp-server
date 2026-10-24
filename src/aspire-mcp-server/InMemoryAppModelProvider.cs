@@ -40,6 +40,7 @@ public sealed class InMemoryAppModelProvider : IAppModelProvider
     public void AddOrUpdate(ResourceSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(snapshot.Name);
 
         lock (_gate)
         {
@@ -60,7 +61,7 @@ public sealed class InMemoryAppModelProvider : IAppModelProvider
     /// <returns><c>true</c> when a resource was removed; <c>false</c> when no resource had that name.</returns>
     public bool Remove(string name)
     {
-        ArgumentNullException.ThrowIfNull(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
 
         lock (_gate)
         {
@@ -77,7 +78,7 @@ public sealed class InMemoryAppModelProvider : IAppModelProvider
     /// <param name="line">Log line, without a trailing newline.</param>
     public void AppendLog(string resourceName, string line)
     {
-        ArgumentNullException.ThrowIfNull(resourceName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(resourceName);
         ArgumentNullException.ThrowIfNull(line);
 
         lock (_gate)
@@ -110,7 +111,7 @@ public sealed class InMemoryAppModelProvider : IAppModelProvider
     /// <inheritdoc />
     public Task<ResourceSnapshot?> GetResourceAsync(string resourceName, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(resourceName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(resourceName);
         cancellationToken.ThrowIfCancellationRequested();
 
         lock (_gate)
@@ -122,16 +123,27 @@ public sealed class InMemoryAppModelProvider : IAppModelProvider
 
     /// <inheritdoc />
     /// <remarks>
-    /// Returns an empty sequence when the resource is unknown. <paramref name="maxLines"/> must be non-negative;
-    /// zero yields nothing. The lines are copied when enumeration starts, so later appends are not included.
+    /// Arguments are validated when this method is called, not when the sequence is enumerated.
+    /// Returns an empty sequence when the resource is unknown. The lines are copied when enumeration starts, so later appends are not included.
     /// </remarks>
-    public async IAsyncEnumerable<string> GetLogsAsync(
+    /// <exception cref="ArgumentException"><paramref name="resourceName"/> is <c>null</c>, empty or whitespace.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxLines"/> is zero or negative.</exception>
+    public IAsyncEnumerable<string> GetLogsAsync(
         string resourceName,
         int maxLines,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(resourceName);
-        ArgumentOutOfRangeException.ThrowIfNegative(maxLines);
+        ArgumentException.ThrowIfNullOrWhiteSpace(resourceName);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxLines);
+
+        return GetLogsCoreAsync(resourceName, maxLines, cancellationToken);
+    }
+
+    private async IAsyncEnumerable<string> GetLogsCoreAsync(
+        string resourceName,
+        int maxLines,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
 
         string[] lines;
