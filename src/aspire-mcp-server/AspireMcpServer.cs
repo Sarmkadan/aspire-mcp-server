@@ -20,6 +20,7 @@ public sealed class AspireMcpServer : IAspireMcpServer
 {
     private readonly IAppModelProvider _appModel;
     private readonly IResourceCommander? _commander;
+    private readonly Func<McpRequestDispatcher, StdioTransport> _createTransport;
     private readonly CancellationTokenSource _shutdown = new();
     private readonly Lock _gate = new();
 
@@ -44,13 +45,29 @@ public sealed class AspireMcpServer : IAspireMcpServer
         IMcpToolRegistry tools,
         AspireMcpServerOptions options,
         IResourceCommander? commander = null)
+        : this(appModel, tools, options, commander, StdioTransport.ForConsole)
+    {
+    }
+
+    /// <summary>
+    /// Creates a server whose transport is produced by <paramref name="createTransport"/>. Tests use this to avoid
+    /// binding to the process console.
+    /// </summary>
+    internal AspireMcpServer(
+        IAppModelProvider appModel,
+        IMcpToolRegistry tools,
+        AspireMcpServerOptions options,
+        IResourceCommander? commander,
+        Func<McpRequestDispatcher, StdioTransport> createTransport)
     {
         ArgumentNullException.ThrowIfNull(appModel);
         ArgumentNullException.ThrowIfNull(tools);
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(createTransport);
 
         _appModel = appModel;
         _commander = commander;
+        _createTransport = createTransport;
         Tools = tools;
         Options = options;
     }
@@ -119,7 +136,7 @@ public sealed class AspireMcpServer : IAspireMcpServer
 
             BuiltInTools.RegisterAll(Tools, _appModel, Options, _commander);
 
-            var transport = StdioTransport.ForConsole(new McpRequestDispatcher(Tools, Options));
+            var transport = _createTransport(new McpRequestDispatcher(Tools, Options));
             _transport = transport;
             _transportTask = Task.Run(() => transport.RunAsync(ShutdownToken));
             _started = true;
