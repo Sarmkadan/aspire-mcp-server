@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -125,10 +126,11 @@ public interface IMcpToolRegistry
     /// <summary>
     /// Attempts to find a registered tool by name.
     /// </summary>
-    /// <param name="name">Tool name.</param>
+    /// <param name="name">Tool name. Must not be null or whitespace.</param>
     /// <param name="descriptor">The descriptor when found.</param>
     /// <returns><c>true</c> when the tool exists.</returns>
-    bool TryGet(string name, out McpToolDescriptor? descriptor);
+    /// <exception cref="ArgumentException"><paramref name="name"/> is <c>null</c>, empty or whitespace.</exception>
+    bool TryGet(string name, [NotNullWhen(true)] out McpToolDescriptor? descriptor);
 
     /// <summary>
     /// All registered tools in registration order.

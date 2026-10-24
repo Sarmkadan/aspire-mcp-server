@@ -64,6 +64,17 @@ public sealed class AspireMcpServer : IAspireMcpServer
         ArgumentNullException.ThrowIfNull(tools);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(createTransport);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MaxLogLines);
+
+        if (string.IsNullOrWhiteSpace(options.ServerName))
+        {
+            throw new ArgumentException("Server name must not be null or whitespace.", nameof(options));
+        }
+
+        if (options.Transport == McpTransport.Http && !options.HttpPath.StartsWith('/'))
+        {
+            throw new ArgumentException($"HTTP path '{options.HttpPath}' must start with '/'.", nameof(options));
+        }
 
         _appModel = appModel;
         _commander = commander;
@@ -153,8 +164,16 @@ public sealed class AspireMcpServer : IAspireMcpServer
     /// Cancellation token for the wait. Stopping the transport happens regardless; canceling this token only stops the wait.
     /// </param>
     /// <returns>A task that completes once the transport has stopped.</returns>
+    /// <exception cref="ObjectDisposedException">The server has been disposed.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is canceled while waiting.</exception>
     public async Task StopAsync(CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+
+        await StopCoreAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task StopCoreAsync(CancellationToken cancellationToken)
     {
         Task? transportTask;
         lock (_gate)
@@ -188,7 +207,7 @@ public sealed class AspireMcpServer : IAspireMcpServer
 
         try
         {
-            await StopAsync().ConfigureAwait(false);
+            await StopCoreAsync(CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {

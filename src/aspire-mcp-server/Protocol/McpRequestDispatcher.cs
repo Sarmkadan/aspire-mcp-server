@@ -101,12 +101,13 @@ public sealed class McpRequestDispatcher
         if (request.Params is not { ValueKind: JsonValueKind.Object } parameters
             || !parameters.TryGetProperty("name", out var nameElement)
             || nameElement.ValueKind != JsonValueKind.String
-            || nameElement.GetString() is not { } name)
+            || nameElement.GetString() is not { } name
+            || string.IsNullOrWhiteSpace(name))
         {
             return JsonRpcResponse.Failure(
                 request.Id,
                 JsonRpcErrorCodes.InvalidParams,
-                "tools/call requires a string 'name' parameter.");
+                "tools/call requires a non-empty string 'name' parameter.");
         }
 
         var arguments = ToElement(new JsonObject());

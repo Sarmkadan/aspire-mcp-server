@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace AspireMcpServer;
 
 /// <summary>
@@ -30,9 +32,13 @@ public sealed class McpToolRegistry : IMcpToolRegistry
     }
 
     /// <inheritdoc />
-    public bool TryGet(string name, out McpToolDescriptor? descriptor)
+    /// <exception cref="ArgumentException"><paramref name="name"/> is <c>null</c>, empty or whitespace.</exception>
+    public bool TryGet(string name, [NotNullWhen(true)] out McpToolDescriptor? descriptor)
     {
-        ArgumentNullException.ThrowIfNull(name);
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            throw new ArgumentException("Tool name must not be null or whitespace.", nameof(name));
+        }
 
         lock (_gate)
         {
