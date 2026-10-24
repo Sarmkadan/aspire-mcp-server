@@ -1,4 +1,6 @@
+using AspireMcpServer.Protocol;
 using AspireMcpServer.Tools;
+using AspireMcpServer.Transport;
 
 namespace AspireMcpServer;
 
@@ -24,6 +26,8 @@ public sealed class AspireMcpServer : IAspireMcpServer
     private bool _started;
     private bool _stopped;
     private int _disposed;
+    private StdioTransport? _transport;
+    private Task? _transportTask;
 
     /// <summary>
     /// Creates a server bound to the given app model provider.
@@ -85,6 +89,10 @@ public sealed class AspireMcpServer : IAspireMcpServer
     /// <exception cref="InvalidOperationException">
     /// The server is already started, has been stopped, or mutations are allowed without an <see cref="IResourceCommander"/>.
     /// </exception>
+    /// <exception cref="NotSupportedException">
+    /// <see cref="AspireMcpServerOptions.Transport"/> is <see cref="McpTransport.Http"/>, which is not implemented yet.
+    /// The server stays stopped and no tools are registered.
+    /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is canceled.</exception>
     public Task StartAsync(CancellationToken cancellationToken = default)
     {
@@ -104,9 +112,16 @@ public sealed class AspireMcpServer : IAspireMcpServer
                 throw new InvalidOperationException("The server is already started.");
             }
 
+            if (Options.Transport != McpTransport.Stdio)
+            {
+                throw new NotSupportedException($"Transport '{Options.Transport}' is not implemented yet. Only {nameof(McpTransport.Stdio)} is supported.");
+            }
+
             BuiltInTools.RegisterAll(Tools, _appModel, Options, _commander);
 
-            // TODO transport: bind stdio or the Streamable HTTP endpoint here once a transport class exists.
+            var transport = StdioTransport.ForConsole(new McpRequestDispatcher(Tools, Options));
+            _transport = transport;
+            _transportTask = Task.Run(() => transport.RunAsync(ShutdownToken));
             _started = true;
         }
 
@@ -114,25 +129,33 @@ public sealed class AspireMcpServer : IAspireMcpServer
     }
 
     /// <summary>
-    /// Marks the server as stopped and cancels <see cref="ShutdownToken"/>, aborting in-flight calls.
-    /// Does nothing when the server is not started.
+    /// Marks the server as stopped, cancels <see cref="ShutdownToken"/> to abort in-flight calls, and waits for the
+    /// transport loop to finish. Does nothing when the server is not started.
     /// </summary>
-    /// <param name="cancellationToken">Cancellation token. Stopping is synchronous, so it is not observed.</param>
-    /// <returns>A completed task once the server is stopped.</returns>
-    public Task StopAsync(CancellationToken cancellationToken = default)
+    /// <param name="cancellationToken">
+    /// Cancellation token for the wait. Stopping the transport happens regardless; canceling this token only stops the wait.
+    /// </param>
+    /// <returns>A task that completes once the transport has stopped.</returns>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is canceled while waiting.</exception>
+    public async Task StopAsync(CancellationToken cancellationToken = default)
     {
+        Task? transportTask;
         lock (_gate)
         {
             if (!_started || _stopped)
             {
-                return Task.CompletedTask;
+                return;
             }
 
             _stopped = true;
             _shutdown.Cancel();
+            transportTask = _transportTask;
         }
 
-        return Task.CompletedTask;
+        if (transportTask is not null)
+        {
+            await transportTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -146,7 +169,18 @@ public sealed class AspireMcpServer : IAspireMcpServer
             return;
         }
 
-        await StopAsync().ConfigureAwait(false);
-        _shutdown.Dispose();
+        try
+        {
+            await StopAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            if (_transport is not null)
+            {
+                await _transport.DisposeAsync().ConfigureAwait(false);
+            }
+
+            _shutdown.Dispose();
+        }
     }
 }

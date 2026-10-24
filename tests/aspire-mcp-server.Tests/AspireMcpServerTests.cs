@@ -71,6 +71,20 @@ public sealed class AspireMcpServerTests
     }
 
     [Fact]
+    public async Task StartAsync_HttpTransport_ThrowsNotSupportedAndStaysStopped()
+    {
+        var tools = new McpToolRegistry();
+        await using var server = new AspireMcpServer(
+            new InMemoryAppModelProvider("test"),
+            tools,
+            new AspireMcpServerOptions { Transport = McpTransport.Http });
+
+        await Assert.ThrowsAsync<NotSupportedException>(() => server.StartAsync());
+        Assert.False(server.IsStarted);
+        Assert.Empty(tools.Tools);
+    }
+
+    [Fact]
     public async Task StopAsync_NotStarted_DoesNothing()
     {
         await using var server = CreateServer(out _, new AspireMcpServerOptions());

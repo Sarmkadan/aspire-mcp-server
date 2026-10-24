@@ -1,0 +1,129 @@
+using AspireMcpServer.Protocol;
+
+namespace AspireMcpServer.Transport;
+
+/// <summary>
+/// Serves MCP over newline-delimited JSON-RPC on a pair of text streams, normally standard input and standard output.
+/// </summary>
+/// <remarks>
+/// Each input line holds one JSON-RPC message; blank lines are skipped. Each response is written as one line
+/// terminated by <c>\n</c> and flushed immediately. Notifications produce no output. Writes are serialized through a
+/// semaphore, so concurrent responses never interleave. The transport does not own its streams and does not dispose them.
+/// </remarks>
+public sealed class StdioTransport : IAsyncDisposable
+{
+    private readonly McpRequestDispatcher _dispatcher;
+    private readonly TextReader _input;
+    private readonly TextWriter _output;
+    private readonly SemaphoreSlim _writeGate = new(1, 1);
+
+    /// <summary>
+    /// Creates a transport that reads requests from <paramref name="input"/> and writes responses to <paramref name="output"/>.
+    /// </summary>
+    /// <param name="dispatcher">Routes each parsed request to its handler.</param>
+    /// <param name="input">Source of newline-delimited JSON-RPC messages.</param>
+    /// <param name="output">Destination for newline-delimited JSON-RPC responses.</param>
+    /// <exception cref="ArgumentNullException">Any argument is <c>null</c>.</exception>
+    public StdioTransport(McpRequestDispatcher dispatcher, TextReader input, TextWriter output)
+    {
+        ArgumentNullException.ThrowIfNull(dispatcher);
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(output);
+
+        _dispatcher = dispatcher;
+        _input = input;
+        _output = output;
+    }
+
+    /// <summary>
+    /// Creates a transport bound to the process standard input and standard output.
+    /// </summary>
+    /// <param name="dispatcher">Routes each parsed request to its handler.</param>
+    /// <returns>A transport that reads from <see cref="Console.In"/> and writes to <see cref="Console.Out"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="dispatcher"/> is <c>null</c>.</exception>
+    public static StdioTransport ForConsole(McpRequestDispatcher dispatcher)
+    {
+        ArgumentNullException.ThrowIfNull(dispatcher);
+
+        // Console.Out is not a StreamWriter, so it has no AutoFlush setting; WriteResponseAsync flushes explicitly.
+        return new StdioTransport(dispatcher, Console.In, Console.Out);
+    }
+
+    /// <summary>
+    /// Reads and answers messages until the input ends or <paramref name="ct"/> is canceled.
+    /// </summary>
+    /// <remarks>
+    /// Cancellation does not interrupt a blocked read from a stream that ignores its token, so the read is raced
+    /// against <paramref name="ct"/>. Cancellation ends the loop normally and does not throw.
+    /// </remarks>
+    /// <param name="ct">Cancellation token that stops the loop.</param>
+    /// <returns>A task that completes when the input reaches end-of-file or <paramref name="ct"/> is canceled.</returns>
+    public async Task RunAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (true)
+            {
+                var line = await _input.ReadLineAsync(ct).AsTask().WaitAsync(ct).ConfigureAwait(false);
+                if (line is null)
+                {
+                    return;
+                }
+
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    continue;
+                }
+
+                await HandleLineAsync(line, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Shutdown requested: end the loop without surfacing the cancellation to the caller.
+        }
+    }
+
+    /// <summary>
+    /// Releases the write gate. Does not dispose the underlying streams.
+    /// </summary>
+    /// <remarks>Dispose after <see cref="RunAsync"/> has returned; disposing while it runs is not supported.</remarks>
+    /// <returns>A completed task.</returns>
+    public ValueTask DisposeAsync()
+    {
+        _writeGate.Dispose();
+        return ValueTask.CompletedTask;
+    }
+
+    private async Task HandleLineAsync(string line, CancellationToken ct)
+    {
+        if (!JsonRpcSerializer.TryParseRequest(line, out var request, out var error))
+        {
+            // The id is unknown when the message cannot be parsed, so the response carries null.
+            await WriteResponseAsync(JsonRpcResponse.Failure(null, error!.Code, error.Message), ct).ConfigureAwait(false);
+            return;
+        }
+
+        var response = await _dispatcher.DispatchAsync(request!, ct).ConfigureAwait(false);
+        if (response is not null)
+        {
+            await WriteResponseAsync(response, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task WriteResponseAsync(JsonRpcResponse response, CancellationToken ct)
+    {
+        var json = JsonRpcSerializer.Serialize(response);
+
+        await _writeGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await _output.WriteAsync($"{json}\n").ConfigureAwait(false);
+            await _output.FlushAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+    }
+}
