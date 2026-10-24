@@ -19,6 +19,7 @@ namespace AspireMcpServer;
 [JsonSerializable(typeof(IReadOnlyList<string>))]
 [JsonSerializable(typeof(IReadOnlyDictionary<string, string>))]
 [JsonSerializable(typeof(EndpointsResult))]
+[JsonSerializable(typeof(LogsResult))]
 internal sealed partial class McpJsonSerializerContext : JsonSerializerContext
 {
 }
