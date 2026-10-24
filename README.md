@@ -308,6 +308,85 @@ Notes:
 - `IsMutating` is descriptor metadata only. It is not sent in `tools/list`, and the server does not check it against `AllowMutations`. A mutating custom tool has to enforce its own guard.
 - Return secret values only after they have passed through `SecretRedactor`.
 
+## Configuration
+
+All settings live on `AspireMcpServerOptions`. Defaults are taken from the source.
+
+| Property | Type | Default | Description |
+|----------|------|---------|-------------|
+| `ServerName` | `string` | `"aspire-mcp-server"` | Name advertised to clients in the `initialize` handshake. Must not be empty or whitespace. |
+| `ServerVersion` | `string` | `"0.1.0"` | Version advertised to clients in the `initialize` handshake. |
+| `Transport` | `McpTransport` | `McpTransport.Stdio` | `McpTransport.Stdio` (JSON-RPC over stdin/stdout) or `McpTransport.Http` (Streamable HTTP). |
+| `HttpPath` | `string` | `"/mcp"` | Endpoint path used when `Transport` is `Http`. Must start with `/`. |
+| `AllowMutations` | `bool` | `false` | Registers `start_resource`, `stop_resource` and `restart_resource`. See [Security model](#security-model). |
+| `IncludeEnvironment` | `bool` | `false` | Requests that resource environment variables be included in snapshots. See [Security model](#security-model). |
+| `SecretKeyPatterns` | `IList<string>` | `"PASSWORD"`, `"SECRET"`, `"TOKEN"`, `"KEY"`, `"CONNECTIONSTRING"` | Case-insensitive substrings that mark a key as secret. Extend it with `Add`; the list is read-only, so it cannot be replaced. |
+| `MaxLogLines` | `int` | `500` | Upper bound on lines returned by one `get_logs` call. Must be greater than zero. |
+
+`SectionName` is `"AspireMcp"`. Configuration binding and the `AddMcpServer` hosting extension are not implemented yet (see Status above), so the examples below show the intended shape.
+
+### appsettings.json
+
+```json
+{
+  "AspireMcp": {
+    "ServerName": "shop-aspire",
+    "Transport": "Stdio",
+    "AllowMutations": false,
+    "IncludeEnvironment": false,
+    "MaxLogLines": 200
+  }
+}
+```
+
+### Code
+
+```csharp
+builder.AddMcpServer(options =>
+{
+    options.ServerName = "shop-aspire";
+    options.Transport = McpTransport.Stdio;
+    options.AllowMutations = false;
+    options.IncludeEnvironment = false;
+    options.SecretKeyPatterns.Add("CREDENTIAL");
+    options.MaxLogLines = 200;
+});
+```
+
+### Streamable HTTP client
+
+Once `Transport` is `McpTransport.Http` (not implemented yet), the server listens on `HttpPath` on the AppHost. Point the client at it, for example in a project-level `.mcp.json` for Claude Code or an MCP config file for GitHub Copilot:
+
+```json
+{
+  "mcpServers": {
+    "aspire": {
+      "type": "http",
+      "url": "http://localhost:5000/mcp"
+    }
+  }
+}
+```
+
+## Security model
+
+**Read-only by default.** `AllowMutations` is `false` unless you set it. When it is `false`, the three mutating tools (`start_resource`, `stop_resource`, `restart_resource`) are not registered at all. They do not appear in `tools/list`, and a `tools/call` for them returns `-32602` (`Unknown tool`). They are not listed and then denied. Setting `AllowMutations` to `true` requires an `IResourceCommander`; the server fails to start without one.
+
+**Environment is off.** `IncludeEnvironment` is `false` by default because environment variables often hold connection strings, API keys and passwords, and anything a tool returns is sent to the AI agent and may be kept in its context or logs. Turn it on only when the agent needs configuration values. Note that the current code does not read `IncludeEnvironment` yet; the `Environment` field of a snapshot is whatever the app model provider populates.
+
+**Secret redaction.** A key is secret when it contains any entry of `SecretKeyPatterns` as a substring, compared case-insensitively (`DB_PASSWORD`, `ConnectionStrings__Db` and `apiKey` all match the defaults). The value of a secret key is replaced with `***`; the key itself is kept, so the agent can see that a value exists. Redaction is done by `SecretRedactor`, which the `list_resources` and `get_resource` tools call on each snapshot before they return it. The patterns are copied when the server starts, so changes made after `StartAsync` have no effect. Empty or whitespace-only patterns are ignored.
+
+**Custom patterns.** Add patterns in the code configuration, before the server starts:
+
+```csharp
+options.SecretKeyPatterns.Add("CREDENTIAL");
+options.SecretKeyPatterns.Add("CERT");
+```
+
+Matching is by substring, so a short pattern can redact more than you intend. `KEY` matches `MONKEY_MODE`, for example. Prefer specific patterns, and remember that the defaults apply unless you have removed them, which you cannot do through this list.
+
+**Log cap as a cost guard.** `get_logs` clamps the requested `maxLines` to the range 1 to `MaxLogLines`, and reports `truncated` when the request was clamped. Because every returned line becomes part of the agent's context, this bounds the tokens a single call can add. The cap applies per call, not per session, so an agent can still make several calls. Lower `MaxLogLines` if your logs are large or the agent is billed per token.
+
 ## Installation
 
 ```bash
