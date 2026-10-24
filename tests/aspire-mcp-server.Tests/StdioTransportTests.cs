@@ -1,3 +1,5 @@
+using System.IO.Pipelines;
+using System.Text.Json;
 using AspireMcpServer.Protocol;
 using AspireMcpServer.Transport;
 
@@ -6,6 +8,7 @@ namespace AspireMcpServer.Tests;
 public sealed class StdioTransportTests
 {
     private const string _pingResponse = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n";
+    private static readonly TimeSpan _runTimeout = TimeSpan.FromSeconds(10);
 
     [Fact]
     public async Task RunAsync_PingRequest_WritesResponseLine()
@@ -84,9 +87,156 @@ public sealed class StdioTransportTests
         Assert.Empty(output.ToString());
     }
 
-    private static StdioTransport CreateTransport(TextReader input, TextWriter output)
+    [Fact]
+    public async Task RunAsync_InitializeRequest_WritesInitializeResult()
     {
-        var dispatcher = new McpRequestDispatcher(new McpToolRegistry(), new AspireMcpServerOptions());
+        var options = new AspireMcpServerOptions();
+        var output = new StringWriter();
+        await using var transport = CreateTransport(
+            new StringReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n"),
+            output,
+            options);
+
+        await transport.RunAsync(CancellationToken.None);
+
+        var lines = ParseOutputLines(output.ToString());
+        var response = Assert.Single(lines).RootElement;
+        Assert.Equal(1, response.GetProperty("id").GetInt32());
+        Assert.Equal(options.ServerName, response.GetProperty("result").GetProperty("serverInfo").GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task RunAsync_InitializedNotification_WritesNothing()
+    {
+        var output = new StringWriter();
+        await using var transport = CreateTransport(
+            new StringReader("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"),
+            output);
+
+        await transport.RunAsync(CancellationToken.None);
+
+        Assert.Empty(output.ToString());
+    }
+
+    [Fact]
+    public async Task RunAsync_ToolsCallEcho_ReturnsArgumentsInTextContent()
+    {
+        var output = new StringWriter();
+        await using var transport = CreateTransport(
+            new StringReader("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"message\":\"hi\",\"count\":3}}}\n"),
+            output);
+
+        await transport.RunAsync(CancellationToken.None);
+
+        var response = Assert.Single(ParseOutputLines(output.ToString())).RootElement;
+        Assert.Equal(2, response.GetProperty("id").GetInt32());
+        var result = response.GetProperty("result");
+        Assert.False(result.GetProperty("isError").GetBoolean());
+        var content = Assert.Single(result.GetProperty("content").EnumerateArray());
+        Assert.Equal("text", content.GetProperty("type").GetString());
+        using var echoed = JsonDocument.Parse(content.GetProperty("text").GetString()!);
+        Assert.Equal("hi", echoed.RootElement.GetProperty("message").GetString());
+        Assert.Equal(3, echoed.RootElement.GetProperty("count").GetInt32());
+    }
+
+    [Fact]
+    public async Task RunAsync_MalformedJsonLine_WritesParseErrorAndContinues()
+    {
+        var output = new StringWriter();
+        await using var transport = CreateTransport(
+            new StringReader("{not json}\n{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\n"),
+            output);
+
+        await transport.RunAsync(CancellationToken.None);
+
+        var lines = ParseOutputLines(output.ToString());
+        Assert.Equal(2, lines.Count);
+        var parseError = lines[0].RootElement;
+        Assert.Equal(JsonRpcErrorCodes.ParseError, parseError.GetProperty("error").GetProperty("code").GetInt32());
+        var pingResult = lines[1].RootElement;
+        Assert.Equal(7, pingResult.GetProperty("id").GetInt32());
+        Assert.True(pingResult.TryGetProperty("result", out _));
+    }
+
+    [Fact]
+    public async Task RunAsync_BlankLines_AreIgnored()
+    {
+        var output = new StringWriter();
+        await using var transport = CreateTransport(
+            new StringReader("\n   \n\t\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n\n"),
+            output);
+
+        await transport.RunAsync(CancellationToken.None);
+
+        var lines = ParseOutputLines(output.ToString());
+        var response = Assert.Single(lines).RootElement;
+        Assert.Equal(3, response.GetProperty("id").GetInt32());
+    }
+
+    [Fact]
+    public async Task RunAsync_Eof_CompletesWithoutException()
+    {
+        var output = new StringWriter();
+        await using var transport = CreateTransport(
+            new StringReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n"),
+            output);
+
+        var exception = await Record.ExceptionAsync(() => transport.RunAsync(CancellationToken.None).WaitAsync(_runTimeout));
+
+        Assert.Null(exception);
+        Assert.Single(ParseOutputLines(output.ToString()));
+    }
+
+    [Fact]
+    public async Task RunAsync_CancelledToken_CompletesWithoutThrowing()
+    {
+        // The pipe never receives data, so the read blocks until the token stops the loop.
+        var pipe = new Pipe();
+        using var input = new StreamReader(pipe.Reader.AsStream());
+        var output = new StringWriter();
+        await using var transport = CreateTransport(input, output);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        try
+        {
+            var exception = await Record.ExceptionAsync(() => transport.RunAsync(cts.Token).WaitAsync(_runTimeout));
+
+            Assert.Null(exception);
+            Assert.Empty(output.ToString());
+        }
+        finally
+        {
+            await pipe.Writer.CompleteAsync();
+        }
+    }
+
+    private static StdioTransport CreateTransport(TextReader input, TextWriter output, AspireMcpServerOptions? options = null)
+    {
+        var registry = new McpToolRegistry();
+        registry.Register(CreateEchoTool());
+        var dispatcher = new McpRequestDispatcher(registry, options ?? new AspireMcpServerOptions());
         return new StdioTransport(dispatcher, input, output);
+    }
+
+    private static McpToolDescriptor CreateEchoTool() => new(
+        "echo",
+        "Returns the arguments it was called with.",
+        JsonDocument.Parse("""{"type":"object","additionalProperties":true}""").RootElement.Clone(),
+        IsMutating: false,
+        Handler: (arguments, _) => Task.FromResult(arguments.Clone()));
+
+    private static List<JsonDocument> ParseOutputLines(string output)
+    {
+        var lines = output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => JsonDocument.Parse(line))
+            .ToList();
+
+        foreach (var line in lines)
+        {
+            Assert.Equal("2.0", line.RootElement.GetProperty("jsonrpc").GetString());
+        }
+
+        return lines;
     }
 }
