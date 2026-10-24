@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using AspireMcpServer.Model;
+using AspireMcpServer.Tools;
 
 namespace AspireMcpServer;
 
@@ -17,6 +18,7 @@ namespace AspireMcpServer;
 [JsonSerializable(typeof(IReadOnlyList<ResourceSnapshot>))]
 [JsonSerializable(typeof(IReadOnlyList<string>))]
 [JsonSerializable(typeof(IReadOnlyDictionary<string, string>))]
+[JsonSerializable(typeof(EndpointsResult))]
 internal sealed partial class McpJsonSerializerContext : JsonSerializerContext
 {
 }
