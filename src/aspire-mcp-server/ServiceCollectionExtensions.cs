@@ -45,6 +45,8 @@ public static class ServiceCollectionExtensions
             optionsBuilder.Configure(configure);
         }
 
+        AddOptionsValidation(services, optionsBuilder);
+
         return AddCore(services);
     }
 
@@ -63,10 +65,19 @@ public static class ServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
 
-        services.AddOptions<AspireMcpServerOptions>()
+        var optionsBuilder = services.AddOptions<AspireMcpServerOptions>()
             .Bind(configuration.GetSection(AspireMcpServerOptions.SectionName));
 
+        AddOptionsValidation(services, optionsBuilder);
+
         return AddCore(services);
+    }
+
+    private static void AddOptionsValidation(IServiceCollection services, OptionsBuilder<AspireMcpServerOptions> optionsBuilder)
+    {
+        // TryAdd keeps repeated registration idempotent; a second validator would report every failure twice.
+        services.TryAddSingleton<IValidateOptions<AspireMcpServerOptions>, AspireMcpServerOptionsValidator>();
+        optionsBuilder.ValidateOnStart();
     }
 
     private static IServiceCollection AddCore(IServiceCollection services)
