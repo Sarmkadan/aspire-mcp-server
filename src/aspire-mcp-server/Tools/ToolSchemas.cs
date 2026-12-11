@@ -116,9 +116,16 @@ public static class ToolSchemas
     /// </summary>
     /// <param name="arguments">Tool arguments as sent by the client.</param>
     /// <param name="propertyName">Name of the property to read.</param>
-    /// <returns>The integer value, or <c>null</c> when the property is absent or <c>null</c>.</returns>
+    /// <returns>
+    /// The integer value, or <c>null</c> when the property is absent or <c>null</c>, or when <paramref name="arguments"/>
+    /// is not a JSON object. Numbers written with a zero fractional part or an exponent, such as <c>100.0</c> or <c>1e2</c>,
+    /// are accepted.
+    /// </returns>
     /// <exception cref="ArgumentException">
-    /// The property is present but is not an integer that fits in <see cref="int"/>. The exception's parameter name is <paramref name="propertyName"/>.
+    /// The property is present but is not a JSON number (the message names the received JSON kind, never the value); is a
+    /// number with a non-zero fractional part (the message says "whole number"); or is a whole number outside the
+    /// <see cref="int"/> range or too large to represent (the message says "32-bit integer"). The exception's parameter
+    /// name is <paramref name="propertyName"/>.
     /// </exception>
     public static int? GetOptionalInt32(JsonElement arguments, string propertyName)
     {
@@ -131,12 +138,36 @@ public static class ToolSchemas
             return null;
         }
 
-        if (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number))
+        if (value.ValueKind != JsonValueKind.Number)
+        {
+            throw new ArgumentException(
+                $"Optional argument '{propertyName}' must be an integer when provided (got {value.ValueKind}).",
+                propertyName);
+        }
+
+        if (value.TryGetInt32(out var number))
         {
             return number;
         }
 
-        throw new ArgumentException($"Optional argument '{propertyName}' must be a 32-bit integer when provided.", propertyName);
+        // Not a plain int32 literal: "100.0" or "1e2" are still whole numbers. TryGetDecimal is culture-invariant
+        // and fails for magnitudes it cannot represent, which are reported as out of range.
+        if (!value.TryGetDecimal(out var decimalValue))
+        {
+            throw new ArgumentException($"Optional argument '{propertyName}' must fit in a 32-bit integer.", propertyName);
+        }
+
+        if (decimalValue != decimal.Truncate(decimalValue))
+        {
+            throw new ArgumentException($"Optional argument '{propertyName}' must be a whole number (got a fractional value).", propertyName);
+        }
+
+        if (decimalValue < int.MinValue || decimalValue > int.MaxValue)
+        {
+            throw new ArgumentException($"Optional argument '{propertyName}' must fit in a 32-bit integer.", propertyName);
+        }
+
+        return (int)decimalValue;
     }
 
     private static JsonElement Parse(string json)

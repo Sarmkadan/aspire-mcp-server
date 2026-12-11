@@ -91,6 +91,23 @@ public sealed class GetLogsToolTests
                 CancellationToken.None));
     }
 
+    [Fact]
+    public async Task Handler_MaxLinesAsIntegralFloat_IsAccepted()
+    {
+        var provider = ProviderWithApi();
+        for (var i = 1; i <= 5; i++)
+        {
+            provider.AppendLog("api", $"line {i}");
+        }
+        var descriptor = GetLogsTool.Create(provider, new AspireMcpServerOptions());
+        using var arguments = JsonDocument.Parse("{\"resourceName\":\"api\",\"maxLines\":2.0}");
+
+        var result = await descriptor.Handler(arguments.RootElement.Clone(), CancellationToken.None);
+
+        Assert.Equal(2, result.GetProperty("maxLines").GetInt32());
+        Assert.Equal(["line 4", "line 5"], Lines(result));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(-5)]
