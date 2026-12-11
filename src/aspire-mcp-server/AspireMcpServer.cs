@@ -104,6 +104,12 @@ public sealed class AspireMcpServer : IAspireMcpServer
     }
 
     /// <summary>
+    /// The exception that made the transport loop fail, or <c>null</c> while the loop is running or ended without an error.
+    /// A failure is recorded here instead of being rethrown from <see cref="StopAsync"/> or <see cref="DisposeAsync"/>.
+    /// </summary>
+    public Exception? TransportError { get; private set; }
+
+    /// <summary>
     /// Token that is canceled when the server stops. In-flight tool calls observe it so they can be aborted.
     /// </summary>
     internal CancellationToken ShutdownToken => _shutdown.Token;
@@ -160,12 +166,16 @@ public sealed class AspireMcpServer : IAspireMcpServer
     /// Marks the server as stopped, cancels <see cref="ShutdownToken"/> to abort in-flight calls, and waits for the
     /// transport loop to finish. Does nothing when the server is not started.
     /// </summary>
+    /// <remarks>
+    /// A failure of the transport loop does not throw; it is stored in <see cref="TransportError"/>. Every call after
+    /// the first still waits for the same transport loop, so a call whose wait was canceled can be retried.
+    /// </remarks>
     /// <param name="cancellationToken">
     /// Cancellation token for the wait. Stopping the transport happens regardless; canceling this token only stops the wait.
     /// </param>
     /// <returns>A task that completes once the transport has stopped.</returns>
     /// <exception cref="ObjectDisposedException">The server has been disposed.</exception>
-    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is canceled while waiting.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is canceled while the transport is still running.</exception>
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
@@ -175,28 +185,46 @@ public sealed class AspireMcpServer : IAspireMcpServer
 
     private async Task StopCoreAsync(CancellationToken cancellationToken)
     {
-        Task? transportTask;
+        Task transportTask;
         lock (_gate)
         {
-            if (!_started || _stopped)
+            if (!_started)
             {
                 return;
             }
 
-            _stopped = true;
-            _shutdown.Cancel();
-            transportTask = _transportTask;
+            if (!_stopped)
+            {
+                _stopped = true;
+                _shutdown.Cancel();
+            }
+
+            transportTask = _transportTask!;
         }
 
-        if (transportTask is not null)
+        try
         {
             await transportTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && !transportTask.IsCompleted)
+        {
+            // The caller stopped waiting; the transport is still shutting down and a later call waits for it.
+            throw;
+        }
+        catch (Exception ex) when (transportTask.IsFaulted)
+        {
+            TransportError = ex;
         }
     }
 
     /// <summary>
     /// Stops the server if it is running and releases its resources. Safe to call more than once.
     /// </summary>
+    /// <remarks>
+    /// Waits at most five seconds for the transport loop. If it has not stopped by then, the transport is disposed anyway.
+    /// This method never throws: a transport failure is stored in <see cref="TransportError"/>, and errors while
+    /// disposing the transport's streams are ignored.
+    /// </remarks>
     /// <returns>A task that completes when the server has been disposed.</returns>
     public async ValueTask DisposeAsync()
     {
@@ -205,18 +233,50 @@ public sealed class AspireMcpServer : IAspireMcpServer
             return;
         }
 
+        Task? transportTask;
+        lock (_gate)
+        {
+            if (_started && !_stopped)
+            {
+                _stopped = true;
+                _shutdown.Cancel();
+            }
+
+            transportTask = _transportTask;
+        }
+
         try
         {
-            await StopCoreAsync(CancellationToken.None).ConfigureAwait(false);
+            if (transportTask is not null)
+            {
+                await transportTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+        }
+        catch (TimeoutException)
+        {
+            // The transport did not stop in time; it is disposed below and may still be running.
+        }
+        catch (Exception ex)
+        {
+            TransportError = ex;
         }
         finally
         {
-            if (_transport is not null)
+            try
             {
-                await _transport.DisposeAsync().ConfigureAwait(false);
+                if (_transport is not null)
+                {
+                    await _transport.DisposeAsync().ConfigureAwait(false);
+                }
             }
-
-            _shutdown.Dispose();
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+            {
+                // Flushing a closed output pipe while disposing must not fail shutdown.
+            }
+            finally
+            {
+                _shutdown.Dispose();
+            }
         }
     }
 }
