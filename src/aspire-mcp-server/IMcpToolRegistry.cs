@@ -16,13 +16,16 @@ public delegate Task<JsonElement> McpToolHandler(JsonElement arguments, Cancella
 /// Describes a tool exposed over MCP.
 /// </summary>
 /// <remarks>
-/// The constructor validates its arguments and throws on the first violated rule:
+/// The constructor validates its arguments and throws on the first violated rule. The same rules run on every
+/// property set by a <c>with</c> expression, so a copy cannot bypass them. <c>InputSchema</c> is cloned on
+/// assignment, so the descriptor owns its JSON and stays usable after the source <see cref="JsonDocument"/> is disposed.
 /// <list type="bullet">
 /// <item><description><c>Name</c> must not be null or whitespace and must match <c>^[a-z0-9_]{1,64}$</c>
 /// (lowercase snake_case, the naming MCP clients such as Claude and Copilot accept).
 /// Throws <see cref="ArgumentException"/>.</description></item>
 /// <item><description><c>Description</c> must not be null or whitespace. Throws <see cref="ArgumentException"/>.</description></item>
-/// <item><description><c>InputSchema</c> must be a JSON object. Throws <see cref="ArgumentException"/>.</description></item>
+/// <item><description><c>InputSchema</c> must be a JSON object. Throws <see cref="ArgumentException"/>, including when
+/// the element belongs to an already disposed <see cref="JsonDocument"/>.</description></item>
 /// <item><description><c>Handler</c> must not be null. Throws <see cref="ArgumentNullException"/>.</description></item>
 /// </list>
 /// </remarks>
@@ -48,51 +51,98 @@ public sealed partial record McpToolDescriptor
         bool IsMutating,
         McpToolHandler Handler)
     {
-        if (string.IsNullOrWhiteSpace(Name))
+        _name = ValidateName(Name);
+        _description = ValidateDescription(Description);
+        _inputSchema = ValidateSchema(InputSchema);
+        this.IsMutating = IsMutating;
+        _handler = ValidateHandler(Handler);
+    }
+
+    private string _name;
+    private string _description;
+    private JsonElement _inputSchema;
+    private McpToolHandler _handler;
+
+    private static string ValidateName(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
         {
             throw new ArgumentException("Tool name must not be null or whitespace.", nameof(Name));
         }
 
-        if (!ValidNamePattern().IsMatch(Name))
+        if (!ValidNamePattern().IsMatch(value))
         {
             throw new ArgumentException(
-                $"Tool name '{Name}' must match ^[a-z0-9_]{{1,64}}$ (lowercase snake_case, 1-64 characters).",
+                $"Tool name '{value}' must match ^[a-z0-9_]{{1,64}}$ (lowercase snake_case, 1-64 characters).",
                 nameof(Name));
         }
 
-        if (string.IsNullOrWhiteSpace(Description))
+        return value;
+    }
+
+    private static string ValidateDescription(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
         {
             throw new ArgumentException("Tool description must not be null or whitespace.", nameof(Description));
         }
 
-        if (InputSchema.ValueKind != JsonValueKind.Object)
+        return value;
+    }
+
+    private static JsonElement ValidateSchema(JsonElement value)
+    {
+        try
         {
-            throw new ArgumentException("Tool input schema must be a JSON object.", nameof(InputSchema));
+            if (value.ValueKind != JsonValueKind.Object)
+            {
+                throw new ArgumentException("Tool input schema must be a JSON object.", nameof(InputSchema));
+            }
+
+            return value.Clone();
         }
+        catch (ObjectDisposedException ex)
+        {
+            throw new ArgumentException("Tool input schema belongs to a disposed JsonDocument.", nameof(InputSchema), ex);
+        }
+    }
 
-        ArgumentNullException.ThrowIfNull(Handler);
-
-        this.Name = Name;
-        this.Description = Description;
-        this.InputSchema = InputSchema;
-        this.IsMutating = IsMutating;
-        this.Handler = Handler;
+    private static McpToolHandler ValidateHandler(McpToolHandler value)
+    {
+        ArgumentNullException.ThrowIfNull(value, nameof(Handler));
+        return value;
     }
 
     /// <summary>Tool name, unique per server (e.g. <c>list_resources</c>).</summary>
-    public string Name { get; init; }
+    public string Name
+    {
+        get => _name;
+        init => _name = ValidateName(value);
+    }
 
     /// <summary>Human/LLM-readable description of what the tool does.</summary>
-    public string Description { get; init; }
+    public string Description
+    {
+        get => _description;
+        init => _description = ValidateDescription(value);
+    }
 
     /// <summary>JSON Schema for the tool arguments.</summary>
-    public JsonElement InputSchema { get; init; }
+    public JsonElement InputSchema
+    {
+        get => _inputSchema;
+        init => _inputSchema = ValidateSchema(value);
+    }
 
     /// <summary>Whether the tool changes app state. Mutating tools require <see cref="AspireMcpServerOptions.AllowMutations"/>.</summary>
     public bool IsMutating { get; init; }
 
     /// <summary>Handler that executes the tool.</summary>
-    public McpToolHandler Handler { get; init; }
+    public McpToolHandler Handler
+    {
+        get => _handler;
+        init => _handler = ValidateHandler(value);
+    }
 
     /// <summary>
     /// Deconstructs the descriptor into its positional components.

@@ -97,6 +97,83 @@ public sealed class McpToolDescriptorGuardTests
         Assert.Equal("Description", ex.ParamName);
     }
 
+    [Fact]
+    public void With_InvalidName_ThrowsArgumentException()
+    {
+        var valid = CreateDescriptor();
+
+        var ex = Assert.Throws<ArgumentException>(() => valid with { Name = "Bad Name" });
+
+        Assert.Equal("Name", ex.ParamName);
+    }
+
+    [Fact]
+    public void With_WhitespaceDescription_ThrowsArgumentException()
+    {
+        var valid = CreateDescriptor();
+
+        var ex = Assert.Throws<ArgumentException>(() => valid with { Description = "   " });
+
+        Assert.Equal("Description", ex.ParamName);
+    }
+
+    [Fact]
+    public void With_NullHandler_ThrowsArgumentNullException()
+    {
+        var valid = CreateDescriptor();
+
+        var ex = Assert.Throws<ArgumentNullException>(() => valid with { Handler = null! });
+
+        Assert.Equal("Handler", ex.ParamName);
+    }
+
+    [Fact]
+    public void With_DefaultSchema_ThrowsArgumentException()
+    {
+        var valid = CreateDescriptor();
+
+        var ex = Assert.Throws<ArgumentException>(() => valid with { InputSchema = default });
+
+        Assert.Equal("InputSchema", ex.ParamName);
+    }
+
+    [Fact]
+    public void With_ValidName_ReturnsCopyWithNewName()
+    {
+        var original = CreateDescriptor(name: "list_resources");
+
+        var copy = original with { Name = "other_tool" };
+
+        Assert.Equal("other_tool", copy.Name);
+        Assert.Equal("list_resources", original.Name);
+    }
+
+    [Fact]
+    public void Constructor_SchemaFromDocumentDisposedLater_RemainsUsable()
+    {
+        McpToolDescriptor descriptor;
+        using (var document = JsonDocument.Parse("{\"type\":\"object\"}"))
+        {
+            descriptor = CreateDescriptor(schema: document.RootElement);
+        }
+
+        Assert.Equal("object", descriptor.InputSchema.GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public void Constructor_SchemaFromAlreadyDisposedDocument_ThrowsArgumentException()
+    {
+        JsonElement root;
+        using (var document = JsonDocument.Parse("{\"type\":\"object\"}"))
+        {
+            root = document.RootElement;
+        }
+
+        var ex = Assert.Throws<ArgumentException>(() => CreateDescriptor(schema: root));
+
+        Assert.Equal("InputSchema", ex.ParamName);
+    }
+
     private static McpToolDescriptor CreateDescriptor(
         string? name = "list_resources",
         string? description = "Test tool",
