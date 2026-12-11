@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using AspireMcpServer.Protocol;
 
@@ -13,33 +14,70 @@ namespace AspireMcpServer.Transport;
 /// </remarks>
 public sealed class StdioTransport : IAsyncDisposable
 {
+    /// <summary>
+    /// Default longest accepted message, in characters (4,194,304), excluding its line terminator.
+    /// </summary>
+    public const int DefaultMaxMessageChars = 4 * 1024 * 1024;
+
+    private const int _minMaxMessageChars = 1024;
+    private const int _readChunkChars = 4096;
+
     private readonly McpRequestDispatcher _dispatcher;
     private readonly TextReader _input;
     private readonly TextWriter _output;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly bool _ownsReaderWriter;
+    private readonly int _maxMessageChars;
+
+    // Read state, owned by RunAsync: a rented chunk and the unconsumed range [_readStart, _readEnd) inside it.
+    private char[]? _readBuffer;
+    private int _readStart;
+    private int _readEnd;
+    private bool _readInFlight;
 
     /// <summary>
     /// Creates a transport that reads requests from <paramref name="input"/> and writes responses to <paramref name="output"/>.
     /// </summary>
+    /// <remarks>Messages longer than <see cref="DefaultMaxMessageChars"/> characters are rejected with an error response.</remarks>
     /// <param name="dispatcher">Routes each parsed request to its handler.</param>
     /// <param name="input">Source of newline-delimited JSON-RPC messages.</param>
     /// <param name="output">Destination for newline-delimited JSON-RPC responses.</param>
     /// <exception cref="ArgumentNullException">Any argument is <c>null</c>.</exception>
     public StdioTransport(McpRequestDispatcher dispatcher, TextReader input, TextWriter output)
-        : this(dispatcher, input, output, ownsReaderWriter: false)
+        : this(dispatcher, input, output, DefaultMaxMessageChars)
     {
     }
 
-    private StdioTransport(McpRequestDispatcher dispatcher, TextReader input, TextWriter output, bool ownsReaderWriter)
+    /// <summary>
+    /// Creates a transport with an explicit limit on message length.
+    /// </summary>
+    /// <remarks>
+    /// A line longer than <paramref name="maxMessageChars"/> is discarded up to its newline and answered with an
+    /// <see cref="JsonRpcErrorCodes.InvalidRequest"/> error whose id is <c>null</c>. Memory use is bounded by the limit, not by the length of the
+    /// rejected line. A trailing <c>\r</c> before the terminator does not count toward the limit.
+    /// </remarks>
+    /// <param name="dispatcher">Routes each parsed request to its handler.</param>
+    /// <param name="input">Source of newline-delimited JSON-RPC messages.</param>
+    /// <param name="output">Destination for newline-delimited JSON-RPC responses.</param>
+    /// <param name="maxMessageChars">Longest accepted message in characters, excluding its line terminator. Must be at least 1024.</param>
+    /// <exception cref="ArgumentNullException">Any argument is <c>null</c>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxMessageChars"/> is less than 1024.</exception>
+    public StdioTransport(McpRequestDispatcher dispatcher, TextReader input, TextWriter output, int maxMessageChars)
+        : this(dispatcher, input, output, maxMessageChars, ownsReaderWriter: false)
+    {
+    }
+
+    private StdioTransport(McpRequestDispatcher dispatcher, TextReader input, TextWriter output, int maxMessageChars, bool ownsReaderWriter)
     {
         ArgumentNullException.ThrowIfNull(dispatcher);
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(output);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxMessageChars, _minMaxMessageChars);
 
         _dispatcher = dispatcher;
         _input = input;
         _output = output;
+        _maxMessageChars = maxMessageChars;
         _ownsReaderWriter = ownsReaderWriter;
     }
 
@@ -73,7 +111,7 @@ public sealed class StdioTransport : IAsyncDisposable
             NewLine = "\n",
         };
 
-        return new StdioTransport(dispatcher, reader, writer, ownsReaderWriter: true);
+        return new StdioTransport(dispatcher, reader, writer, DefaultMaxMessageChars, ownsReaderWriter: true);
     }
 
     /// <summary>
@@ -101,11 +139,20 @@ public sealed class StdioTransport : IAsyncDisposable
     /// <returns>A task that completes when the input reaches end-of-file or <paramref name="ct"/> is canceled.</returns>
     public async Task RunAsync(CancellationToken ct)
     {
+        _readBuffer ??= ArrayPool<char>.Shared.Rent(_readChunkChars);
         try
         {
             while (true)
             {
-                var line = await _input.ReadLineAsync(ct).AsTask().WaitAsync(ct).ConfigureAwait(false);
+                var (line, oversized) = await ReadBoundedLineAsync(ct).ConfigureAwait(false);
+                if (oversized)
+                {
+                    await WriteResponseAsync(
+                        JsonRpcResponse.Failure(null, JsonRpcErrorCodes.InvalidRequest, $"Message exceeds the maximum length of {_maxMessageChars} characters."),
+                        ct).ConfigureAwait(false);
+                    continue;
+                }
+
                 if (line is null)
                 {
                     return;
@@ -123,6 +170,10 @@ public sealed class StdioTransport : IAsyncDisposable
         {
             // Shutdown requested: end the loop without surfacing the cancellation to the caller.
         }
+        finally
+        {
+            ReleaseReadBuffer();
+        }
     }
 
     /// <summary>
@@ -138,8 +189,101 @@ public sealed class StdioTransport : IAsyncDisposable
             _output.Dispose();
         }
 
+        ReleaseReadBuffer();
         _writeGate.Dispose();
         return ValueTask.CompletedTask;
+    }
+
+    /// <summary>
+    /// Reads the next line, enforcing the configured message limit. Returns <c>(null, false)</c> at end of input when nothing is pending.
+    /// </summary>
+    /// <remarks>
+    /// A line that exceeds the limit is not buffered: its characters are dropped chunk by chunk until the terminator,
+    /// and <c>(null, true)</c> is returned. Terminators are <c>\n</c> and <c>\r\n</c>; an unterminated final line is returned as-is.
+    /// </remarks>
+    private async Task<(string? Line, bool Oversized)> ReadBoundedLineAsync(CancellationToken ct)
+    {
+        // Accepting one extra character leaves room for the \r of a \r\n terminator on a line at the limit.
+        var accumulationLimit = _maxMessageChars + 1;
+        var line = new StringBuilder();
+        var oversized = false;
+
+        while (true)
+        {
+            if (_readStart == _readEnd)
+            {
+                _readStart = 0;
+                _readInFlight = true;
+                _readEnd = await _input.ReadAsync(_readBuffer!.AsMemory(0, _readChunkChars)).AsTask().WaitAsync(ct).ConfigureAwait(false);
+                _readInFlight = false;
+
+                if (_readEnd == 0)
+                {
+                    // End of input: an oversized line is still reported, so the client learns why nothing answered it.
+                    if (oversized)
+                    {
+                        return (null, true);
+                    }
+
+                    return line.Length == 0 ? (null, false) : (line.ToString(), false);
+                }
+            }
+
+            var newline = Array.IndexOf(_readBuffer!, '\n', _readStart, _readEnd - _readStart);
+            var segmentEnd = newline < 0 ? _readEnd : newline;
+
+            if (!oversized)
+            {
+                var segmentLength = segmentEnd - _readStart;
+                if (line.Length + segmentLength > accumulationLimit)
+                {
+                    oversized = true;
+                    line.Clear();
+                }
+                else
+                {
+                    line.Append(_readBuffer, _readStart, segmentLength);
+                }
+            }
+
+            if (newline < 0)
+            {
+                _readStart = _readEnd;
+                continue;
+            }
+
+            _readStart = newline + 1;
+            if (oversized)
+            {
+                return (null, true);
+            }
+
+            if (line.Length > 0 && line[^1] == '\r')
+            {
+                line.Length--;
+            }
+
+            return line.Length > _maxMessageChars ? (null, true) : (line.ToString(), false);
+        }
+    }
+
+    private void ReleaseReadBuffer()
+    {
+        if (_readBuffer is null)
+        {
+            return;
+        }
+
+        // A read still in flight may write into the chunk after we return it, so the chunk is abandoned to the GC instead.
+        if (!_readInFlight)
+        {
+            ArrayPool<char>.Shared.Return(_readBuffer);
+        }
+
+        _readBuffer = null;
+        _readStart = 0;
+        _readEnd = 0;
+        _readInFlight = false;
     }
 
     private async Task HandleLineAsync(string line, CancellationToken ct)

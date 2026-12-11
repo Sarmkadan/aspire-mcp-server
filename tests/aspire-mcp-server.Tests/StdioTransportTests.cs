@@ -359,6 +359,92 @@ public sealed class StdioTransportTests
         Assert.Equal(nullParameter, exception.ParamName);
     }
 
+    [Fact]
+    public async Task RunAsync_OversizedLine_WritesInvalidRequestAndContinues()
+    {
+        var output = new StringWriter();
+        await using var transport = CreateLimitedTransport(
+            new StringReader(new string('x', 5000) + "\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n"),
+            output,
+            maxMessageChars: 1024);
+
+        await transport.RunAsync(CancellationToken.None);
+
+        var lines = ParseOutputLines(output.ToString());
+        Assert.Equal(2, lines.Count);
+        var rejected = lines[0].RootElement;
+        Assert.Equal(JsonValueKind.Null, rejected.GetProperty("id").ValueKind);
+        var error = rejected.GetProperty("error");
+        Assert.Equal(JsonRpcErrorCodes.InvalidRequest, error.GetProperty("code").GetInt32());
+        Assert.Contains("1024", error.GetProperty("message").GetString());
+        var pingResult = lines[1].RootElement;
+        Assert.Equal(1, pingResult.GetProperty("id").GetInt32());
+        Assert.True(pingResult.TryGetProperty("result", out _));
+    }
+
+    [Fact]
+    public async Task RunAsync_LineExactlyAtLimit_IsProcessed()
+    {
+        const string request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}";
+        var padded = request.Insert(request.Length - 1, new string(' ', 1024 - request.Length));
+        Assert.Equal(1024, padded.Length);
+        var output = new StringWriter();
+        await using var transport = CreateLimitedTransport(new StringReader(padded + "\n"), output, maxMessageChars: 1024);
+
+        await transport.RunAsync(CancellationToken.None);
+
+        Assert.Equal(_pingResponse, output.ToString());
+    }
+
+    [Fact]
+    public async Task RunAsync_CrLfLineEndings_AreAccepted()
+    {
+        var output = new StringWriter();
+        await using var transport = CreateTransport(
+            new StringReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\r\n"),
+            output);
+
+        await transport.RunAsync(CancellationToken.None);
+
+        Assert.Equal(_pingResponse + _pingResponse, output.ToString());
+    }
+
+    [Fact]
+    public async Task RunAsync_LastLineWithoutNewline_IsProcessed()
+    {
+        var output = new StringWriter();
+        await using var transport = CreateTransport(
+            new StringReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"),
+            output);
+
+        await transport.RunAsync(CancellationToken.None);
+
+        Assert.Equal(_pingResponse, output.ToString());
+    }
+
+    [Fact]
+    public async Task RunAsync_OversizedLineWithoutNewlineAtEof_WritesSingleError()
+    {
+        var output = new StringWriter();
+        await using var transport = CreateLimitedTransport(new StringReader(new string('x', 5000)), output, maxMessageChars: 1024);
+
+        await transport.RunAsync(CancellationToken.None);
+
+        var response = Assert.Single(ParseOutputLines(output.ToString())).RootElement;
+        Assert.Equal(JsonValueKind.Null, response.GetProperty("id").ValueKind);
+        Assert.Equal(JsonRpcErrorCodes.InvalidRequest, response.GetProperty("error").GetProperty("code").GetInt32());
+    }
+
+    [Fact]
+    public void Constructor_MaxMessageCharsBelowMinimum_Throws()
+    {
+        var registry = new McpToolRegistry();
+        var dispatcher = new McpRequestDispatcher(registry, new AspireMcpServerOptions());
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new StdioTransport(dispatcher, new StringReader(string.Empty), new StringWriter(), maxMessageChars: 1023));
+    }
+
     private static McpRequestDispatcher CreateEchoDispatcher()
     {
         var registry = new McpToolRegistry();
@@ -372,6 +458,14 @@ public sealed class StdioTransportTests
         registry.Register(CreateEchoTool());
         var dispatcher = new McpRequestDispatcher(registry, options ?? new AspireMcpServerOptions());
         return new StdioTransport(dispatcher, input, output);
+    }
+
+    private static StdioTransport CreateLimitedTransport(TextReader input, TextWriter output, int maxMessageChars)
+    {
+        var registry = new McpToolRegistry();
+        registry.Register(CreateEchoTool());
+        var dispatcher = new McpRequestDispatcher(registry, new AspireMcpServerOptions());
+        return new StdioTransport(dispatcher, input, output, maxMessageChars);
     }
 
     private static McpToolDescriptor CreateEchoTool() => new(
