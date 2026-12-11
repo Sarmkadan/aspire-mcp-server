@@ -97,14 +97,29 @@ public sealed class StdioTransport : IAsyncDisposable
 
     private async Task HandleLineAsync(string line, CancellationToken ct)
     {
-        if (!JsonRpcSerializer.TryParseRequest(line, out var request, out var error))
+        if (!JsonRpcSerializer.TryParseRequest(line, out var request, out var error, out var id))
         {
-            // The id is unknown when the message cannot be parsed, so the response carries null.
-            await WriteResponseAsync(JsonRpcResponse.Failure(null, error!.Code, error.Message), ct).ConfigureAwait(false);
+            // The id is recovered when the message is an object with a valid id; otherwise the response carries null.
+            await WriteResponseAsync(JsonRpcResponse.Failure(id, error!.Code, error.Message), ct).ConfigureAwait(false);
             return;
         }
 
-        var response = await _dispatcher.DispatchAsync(request!, ct).ConfigureAwait(false);
+        JsonRpcResponse? response;
+        try
+        {
+            response = await _dispatcher.DispatchAsync(request!, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // A notification gets no reply, even when it fails. The exception message is not echoed: it may hold paths or secrets.
+            if (request!.Id is null)
+            {
+                return;
+            }
+
+            response = JsonRpcResponse.Failure(request.Id, JsonRpcErrorCodes.InternalError, "Internal error.");
+        }
+
         if (response is not null)
         {
             await WriteResponseAsync(response, ct).ConfigureAwait(false);

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.IO.Pipelines;
 using System.Text.Json;
 using AspireMcpServer.Protocol;
@@ -224,6 +225,62 @@ public sealed class StdioTransportTests
         }
     }
 
+    [Fact]
+    public async Task RunAsync_InvalidRequestWithId_EchoesId()
+    {
+        var output = new StringWriter();
+        await using var transport = CreateTransport(
+            new StringReader("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":\"oops\"}\n"),
+            output);
+
+        await transport.RunAsync(CancellationToken.None);
+
+        var response = Assert.Single(ParseOutputLines(output.ToString())).RootElement;
+        Assert.Equal(7, response.GetProperty("id").GetInt32());
+        Assert.Equal(JsonRpcErrorCodes.InvalidRequest, response.GetProperty("error").GetProperty("code").GetInt32());
+    }
+
+    [Fact]
+    public async Task RunAsync_InvalidRequestWithStringId_EchoesId()
+    {
+        var output = new StringWriter();
+        await using var transport = CreateTransport(
+            new StringReader("{\"jsonrpc\":\"1.0\",\"id\":\"abc\",\"method\":\"ping\"}\n"),
+            output);
+
+        await transport.RunAsync(CancellationToken.None);
+
+        var response = Assert.Single(ParseOutputLines(output.ToString())).RootElement;
+        Assert.Equal("abc", response.GetProperty("id").GetString());
+        Assert.Equal(JsonRpcErrorCodes.InvalidRequest, response.GetProperty("error").GetProperty("code").GetInt32());
+    }
+
+    [Fact]
+    public async Task RunAsync_DispatcherThrows_WritesInternalErrorAndContinues()
+    {
+        var output = new StringWriter();
+        var dispatcher = new McpRequestDispatcher(new ThrowingToolRegistry(), new AspireMcpServerOptions());
+        await using var transport = new StdioTransport(
+            dispatcher,
+            new StringReader(
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n" +
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n"),
+            output);
+
+        await transport.RunAsync(CancellationToken.None);
+
+        var lines = ParseOutputLines(output.ToString());
+        Assert.Equal(2, lines.Count);
+        var failed = lines[0].RootElement;
+        Assert.Equal(1, failed.GetProperty("id").GetInt32());
+        var error = failed.GetProperty("error");
+        Assert.Equal(JsonRpcErrorCodes.InternalError, error.GetProperty("code").GetInt32());
+        Assert.DoesNotContain("boom", error.GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
+        var pong = lines[1].RootElement;
+        Assert.Equal(2, pong.GetProperty("id").GetInt32());
+        Assert.True(pong.TryGetProperty("result", out _));
+    }
+
     private static StdioTransport CreateTransport(TextReader input, TextWriter output, AspireMcpServerOptions? options = null)
     {
         var registry = new McpToolRegistry();
@@ -238,6 +295,20 @@ public sealed class StdioTransportTests
         JsonDocument.Parse("""{"type":"object","additionalProperties":true}""").RootElement.Clone(),
         IsMutating: false,
         Handler: (arguments, _) => Task.FromResult(arguments.Clone()));
+
+    private sealed class ThrowingToolRegistry : IMcpToolRegistry
+    {
+        public void Register(McpToolDescriptor descriptor) => throw new NotSupportedException();
+
+        public bool TryGet(string name, [NotNullWhen(true)] out McpToolDescriptor? descriptor)
+        {
+            descriptor = null;
+            return false;
+        }
+
+        public IReadOnlyCollection<McpToolDescriptor> Tools =>
+            throw new InvalidOperationException("boom secret");
+    }
 
     private static List<JsonDocument> ParseOutputLines(string output)
     {

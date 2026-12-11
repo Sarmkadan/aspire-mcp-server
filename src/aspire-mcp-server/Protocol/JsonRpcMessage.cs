@@ -91,10 +91,30 @@ public static class JsonRpcSerializer
     /// <see cref="JsonRpcErrorCodes.InvalidRequest"/> for a well-formed but invalid request.
     /// </param>
     /// <returns><c>true</c> when the message is a valid request; otherwise <c>false</c>.</returns>
-    public static bool TryParseRequest(string json, out JsonRpcRequest? request, out JsonRpcError? error)
+    public static bool TryParseRequest(string json, out JsonRpcRequest? request, out JsonRpcError? error) =>
+        TryParseRequest(json, out request, out error, out _);
+
+    /// <summary>
+    /// Parses and validates a single JSON-RPC 2.0 request, and recovers its identifier even when validation fails.
+    /// </summary>
+    /// <param name="json">The raw JSON text of one message.</param>
+    /// <param name="request">The parsed request when the method returns <c>true</c>; otherwise <c>null</c>.</param>
+    /// <param name="error">
+    /// The error to return to the client when the method returns <c>false</c>; otherwise <c>null</c>.
+    /// The code is <see cref="JsonRpcErrorCodes.ParseError"/> for malformed JSON and
+    /// <see cref="JsonRpcErrorCodes.InvalidRequest"/> for a well-formed but invalid request.
+    /// </param>
+    /// <param name="id">
+    /// A clone of the message's <c>id</c> when it is a string, number, or <c>null</c>, even if the method returns
+    /// <c>false</c> for another reason, so the error response can echo it. <c>null</c> when the message is not a JSON
+    /// object, the <c>id</c> is absent, the <c>id</c> is an object or array, or the JSON is malformed.
+    /// </param>
+    /// <returns><c>true</c> when the message is a valid request; otherwise <c>false</c>.</returns>
+    public static bool TryParseRequest(string json, out JsonRpcRequest? request, out JsonRpcError? error, out JsonElement? id)
     {
         request = null;
         error = null;
+        id = null;
 
         JsonDocument document;
         try
@@ -116,6 +136,12 @@ public static class JsonRpcSerializer
                 return false;
             }
 
+            if (root.TryGetProperty("id", out var recoveredId)
+                && recoveredId.ValueKind is JsonValueKind.String or JsonValueKind.Number or JsonValueKind.Null)
+            {
+                id = recoveredId.Clone();
+            }
+
             if (!root.TryGetProperty("jsonrpc", out var versionElement)
                 || versionElement.ValueKind != JsonValueKind.String
                 || versionElement.GetString() != Version)
@@ -133,7 +159,7 @@ public static class JsonRpcSerializer
                 return false;
             }
 
-            JsonElement? id = null;
+            JsonElement? requestId = null;
             if (root.TryGetProperty("id", out var idElement))
             {
                 if (idElement.ValueKind is not (JsonValueKind.String or JsonValueKind.Number or JsonValueKind.Null))
@@ -142,7 +168,7 @@ public static class JsonRpcSerializer
                     return false;
                 }
 
-                id = idElement.Clone();
+                requestId = idElement.Clone();
             }
 
             JsonElement? parameters = null;
@@ -157,7 +183,7 @@ public static class JsonRpcSerializer
                 parameters = paramsElement.Clone();
             }
 
-            request = new JsonRpcRequest(id, method, parameters);
+            request = new JsonRpcRequest(requestId, method, parameters);
             return true;
         }
     }
