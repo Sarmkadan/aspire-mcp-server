@@ -158,11 +158,70 @@ public sealed class McpRequestDispatcherTests
         Assert.Equal(25, received.Value.GetProperty("maxLines").GetInt32());
     }
 
+    [Fact]
+    public async Task DispatchAsync_UnknownMethodNotification_ReturnsNull()
+    {
+        var dispatcher = CreateDispatcher(new McpToolRegistry());
+
+        var response = await dispatcher.DispatchAsync(Notification("notifications/cancelled"), CancellationToken.None);
+
+        Assert.Null(response);
+    }
+
+    [Fact]
+    public async Task DispatchAsync_PingNotification_ReturnsNull()
+    {
+        var dispatcher = CreateDispatcher(new McpToolRegistry());
+
+        var response = await dispatcher.DispatchAsync(Notification("ping"), CancellationToken.None);
+
+        Assert.Null(response);
+    }
+
+    [Fact]
+    public async Task DispatchAsync_ToolsCallNotification_InvokesHandlerAndReturnsNull()
+    {
+        var invoked = false;
+        var registry = new McpToolRegistry();
+        registry.Register(CreateTool(
+            "probe",
+            handler: (_, _) =>
+            {
+                invoked = true;
+                return Task.FromResult(Json("{}"));
+            }));
+        var dispatcher = CreateDispatcher(registry);
+
+        var response = await dispatcher.DispatchAsync(
+            Notification("tools/call", """{"name":"probe","arguments":{}}"""),
+            CancellationToken.None);
+
+        Assert.True(invoked);
+        Assert.Null(response);
+    }
+
+    [Fact]
+    public async Task DispatchAsync_JsonNullId_StillAnswered()
+    {
+        var dispatcher = CreateDispatcher(new McpToolRegistry());
+        var request = new JsonRpcRequest(Id: Json("null"), Method: "ping", Params: null);
+
+        var response = await dispatcher.DispatchAsync(request, CancellationToken.None);
+
+        Assert.NotNull(response);
+        Assert.Null(response.Error);
+        Assert.True(response.Id.HasValue);
+        Assert.Equal(JsonValueKind.Null, response.Id.Value.ValueKind);
+    }
+
     private static McpRequestDispatcher CreateDispatcher(IMcpToolRegistry registry, AspireMcpServerOptions? options = null) =>
         new(registry, options ?? new AspireMcpServerOptions());
 
     private static JsonRpcRequest Request(string method, string? paramsJson = null) =>
         new(Id: Json("1"), Method: method, Params: paramsJson is null ? null : Json(paramsJson));
+
+    private static JsonRpcRequest Notification(string method, string? paramsJson = null) =>
+        new(Id: null, Method: method, Params: paramsJson is null ? null : Json(paramsJson));
 
     private static McpToolDescriptor CreateTool(string name, string? schema = null, McpToolHandler? handler = null) =>
         new(

@@ -36,13 +36,25 @@ public sealed class McpRequestDispatcher
     /// <param name="request">The parsed request or notification.</param>
     /// <param name="ct">Cancellation token passed to tool handlers.</param>
     /// <returns>
-    /// The response to send, or <c>null</c> when the message is a notification that must not be answered.
+    /// The response to send, or <c>null</c> when the request is a notification (its <see cref="JsonRpcRequest.Id"/>
+    /// is <c>null</c>). Every notification yields <c>null</c>, including <c>tools/call</c>, whose handler still runs
+    /// but whose result is discarded. A JSON <c>null</c> id is a request and is answered.
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="request"/> is <c>null</c>.</exception>
     /// <exception cref="OperationCanceledException">A tool handler was canceled via <paramref name="ct"/>.</exception>
     public async Task<JsonRpcResponse?> DispatchAsync(JsonRpcRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
+
+        if (request.Id is null)
+        {
+            if (request.Method == "tools/call")
+            {
+                await CallToolAsync(request, ct).ConfigureAwait(false);
+            }
+
+            return null;
+        }
 
         switch (request.Method)
         {

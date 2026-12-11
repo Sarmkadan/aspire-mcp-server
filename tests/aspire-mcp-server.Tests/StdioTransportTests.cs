@@ -35,6 +35,19 @@ public sealed class StdioTransportTests
     }
 
     [Fact]
+    public async Task RunAsync_UnknownNotification_WritesNothing()
+    {
+        var output = new StringWriter();
+        await using var transport = CreateTransport(
+            new StringReader("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\"}\n"),
+            output);
+
+        await transport.RunAsync(CancellationToken.None);
+
+        Assert.Empty(output.ToString());
+    }
+
+    [Fact]
     public async Task RunAsync_BlankLinesAndMultipleRequests_WritesOneLinePerResponse()
     {
         var input = new StringReader(
