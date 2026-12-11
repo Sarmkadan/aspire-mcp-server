@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using AspireMcpServer.Model;
 
 namespace AspireMcpServer.Tests;
@@ -195,5 +196,62 @@ public sealed class SecretRedactorTests
 
         Assert.False(redactor.IncludeEnvironment);
         Assert.Empty(redactor.Redact(snapshot).Environment);
+    }
+
+    [Theory]
+    [InlineData("DATABASE_URL", "postgres://app:S3cr3t!@db:5432/shop", "postgres://app:***@db:5432/shop")]
+    [InlineData("REDIS_URL", "redis://:hunter2@cache:6379", "redis://:***@cache:6379")]
+    [InlineData("AMQP_URI", "amqps://guest:gu@st@mq/vhost", "amqps://guest:***@mq/vhost")]
+    [InlineData("API", "https://user@host/path", "https://user@host/path")]
+    [InlineData("API", "https://host/a?b=c@d", "https://host/a?b=c@d")]
+    [InlineData("HOSTS", "http://a:1@x,http://b:2@y", "http://a:***@x,http://b:***@y")]
+    public void Redact_NonSecretKeyWithCredentialUrl_MasksPassword(string key, string value, string expected)
+    {
+        var redactor = new SecretRedactor(new AspireMcpServerOptions());
+
+        Assert.Equal(expected, redactor.Redact(key, value));
+    }
+
+    [Theory]
+    [InlineData("Db", "Host=db;Username=app;Password=S3cr3t", "Host=db;Username=app;Password=***")]
+    [InlineData("Storage", "AccountName=x;AccountKey=abc==;EndpointSuffix=core.windows.net", "AccountName=x;AccountKey=***;EndpointSuffix=core.windows.net")]
+    public void Redact_NonSecretKeyWithKeyValuePairs_MasksSecretSegments(string key, string value, string expected)
+    {
+        var redactor = new SecretRedactor(new AspireMcpServerOptions());
+
+        Assert.Equal(expected, redactor.Redact(key, value));
+    }
+
+    [Theory]
+    [InlineData("8080")]
+    [InlineData("Development")]
+    public void Redact_PlainValue_ReturnsSameInstance(string value)
+    {
+        var redactor = new SecretRedactor(new AspireMcpServerOptions());
+
+        Assert.Same(value, redactor.Redact("SETTING", value));
+    }
+
+    [Fact]
+    public void Redact_SecretKey_StillFullyRedacted()
+    {
+        var redactor = new SecretRedactor(new AspireMcpServerOptions());
+
+        Assert.Equal("***", redactor.Redact("DB_PASSWORD", "test-password"));
+        Assert.Equal("***", redactor.Redact("DB_PASSWORD", "postgres://app:pw@db"));
+    }
+
+    [Fact]
+    public void Redact_PathologicalInput_CompletesQuickly()
+    {
+        var redactor = new SecretRedactor(new AspireMcpServerOptions());
+        var value = new string(':', 100_000) + "@";
+        var stopwatch = Stopwatch.StartNew();
+
+        var redacted = redactor.Redact("API", value);
+
+        stopwatch.Stop();
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(1), $"Took {stopwatch.Elapsed}.");
+        Assert.Equal(value, redacted);
     }
 }
