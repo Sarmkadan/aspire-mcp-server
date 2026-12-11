@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.IO.Pipelines;
+using System.Text;
 using System.Text.Json;
 using AspireMcpServer.Protocol;
 using AspireMcpServer.Transport;
@@ -279,6 +280,90 @@ public sealed class StdioTransportTests
         var pong = lines[1].RootElement;
         Assert.Equal(2, pong.GetProperty("id").GetInt32());
         Assert.True(pong.TryGetProperty("result", out _));
+    }
+
+    [Fact]
+    public async Task ForStreams_NonAsciiRequest_RoundTripsAsUtf8()
+    {
+        const string resourceName = "zażółć-🚀";
+        var request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"resourceName\":\"zażółć-🚀\"}}}\n";
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(request));
+        using var output = new MemoryStream();
+        await using var transport = StdioTransport.ForStreams(CreateEchoDispatcher(), input, output);
+
+        await transport.RunAsync(CancellationToken.None);
+
+        var response = Assert.Single(ParseOutputLines(Encoding.UTF8.GetString(output.ToArray()))).RootElement;
+        var content = Assert.Single(response.GetProperty("result").GetProperty("content").EnumerateArray());
+        using var echoed = JsonDocument.Parse(content.GetProperty("text").GetString()!);
+        Assert.Equal(resourceName, echoed.RootElement.GetProperty("resourceName").GetString());
+    }
+
+    [Fact]
+    public async Task ForStreams_Output_HasNoByteOrderMark()
+    {
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n"));
+        using var output = new MemoryStream();
+        await using var transport = StdioTransport.ForStreams(CreateEchoDispatcher(), input, output);
+
+        await transport.RunAsync(CancellationToken.None);
+
+        var bytes = output.ToArray();
+        Assert.NotEmpty(bytes);
+        Assert.Equal((byte)'{', bytes[0]);
+    }
+
+    [Fact]
+    public async Task ForStreams_Output_UsesLfOnly()
+    {
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n"));
+        using var output = new MemoryStream();
+        await using var transport = StdioTransport.ForStreams(CreateEchoDispatcher(), input, output);
+
+        await transport.RunAsync(CancellationToken.None);
+
+        var bytes = output.ToArray();
+        Assert.Equal(2, bytes.Count(b => b == (byte)'\n'));
+        Assert.DoesNotContain((byte)'\r', bytes);
+    }
+
+    [Fact]
+    public async Task ForStreams_Dispose_LeavesStreamsOpen()
+    {
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n"));
+        using var output = new MemoryStream();
+        var transport = StdioTransport.ForStreams(CreateEchoDispatcher(), input, output);
+        await transport.RunAsync(CancellationToken.None);
+
+        await transport.DisposeAsync();
+
+        Assert.True(input.CanRead);
+        Assert.True(output.CanWrite);
+    }
+
+    [Theory]
+    [InlineData("dispatcher")]
+    [InlineData("input")]
+    [InlineData("output")]
+    public void ForStreams_NullArguments_Throw(string nullParameter)
+    {
+        McpRequestDispatcher? dispatcher = nullParameter == "dispatcher" ? null : CreateEchoDispatcher();
+        using var input = new MemoryStream();
+        using var output = new MemoryStream();
+        Stream? inputStream = nullParameter == "input" ? null : input;
+        Stream? outputStream = nullParameter == "output" ? null : output;
+
+        var exception = Assert.Throws<ArgumentNullException>(() => StdioTransport.ForStreams(dispatcher!, inputStream!, outputStream!));
+
+        Assert.Equal(nullParameter, exception.ParamName);
+    }
+
+    private static McpRequestDispatcher CreateEchoDispatcher()
+    {
+        var registry = new McpToolRegistry();
+        registry.Register(CreateEchoTool());
+        return new McpRequestDispatcher(registry, new AspireMcpServerOptions());
     }
 
     private static StdioTransport CreateTransport(TextReader input, TextWriter output, AspireMcpServerOptions? options = null)

@@ -1,3 +1,4 @@
+using System.Text;
 using AspireMcpServer.Protocol;
 
 namespace AspireMcpServer.Transport;
@@ -16,6 +17,7 @@ public sealed class StdioTransport : IAsyncDisposable
     private readonly TextReader _input;
     private readonly TextWriter _output;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
+    private readonly bool _ownsReaderWriter;
 
     /// <summary>
     /// Creates a transport that reads requests from <paramref name="input"/> and writes responses to <paramref name="output"/>.
@@ -25,6 +27,11 @@ public sealed class StdioTransport : IAsyncDisposable
     /// <param name="output">Destination for newline-delimited JSON-RPC responses.</param>
     /// <exception cref="ArgumentNullException">Any argument is <c>null</c>.</exception>
     public StdioTransport(McpRequestDispatcher dispatcher, TextReader input, TextWriter output)
+        : this(dispatcher, input, output, ownsReaderWriter: false)
+    {
+    }
+
+    private StdioTransport(McpRequestDispatcher dispatcher, TextReader input, TextWriter output, bool ownsReaderWriter)
     {
         ArgumentNullException.ThrowIfNull(dispatcher);
         ArgumentNullException.ThrowIfNull(input);
@@ -33,20 +40,54 @@ public sealed class StdioTransport : IAsyncDisposable
         _dispatcher = dispatcher;
         _input = input;
         _output = output;
+        _ownsReaderWriter = ownsReaderWriter;
+    }
+
+    /// <summary>
+    /// Creates a transport that reads UTF-8 requests from <paramref name="input"/> and writes UTF-8 responses to <paramref name="output"/>.
+    /// </summary>
+    /// <remarks>
+    /// The transport wraps both streams in a UTF-8 reader and writer without a byte order mark, and terminates each
+    /// response with <c>\n</c>. The reader and writer are disposed by <see cref="DisposeAsync"/>; the streams are not.
+    /// </remarks>
+    /// <param name="dispatcher">Routes each parsed request to its handler.</param>
+    /// <param name="input">Stream carrying UTF-8 newline-delimited JSON-RPC messages.</param>
+    /// <param name="output">Stream that receives UTF-8 newline-delimited JSON-RPC responses.</param>
+    /// <returns>A transport bound to the given streams.</returns>
+    /// <exception cref="ArgumentNullException">Any argument is <c>null</c>.</exception>
+    public static StdioTransport ForStreams(McpRequestDispatcher dispatcher, Stream input, Stream output)
+    {
+        ArgumentNullException.ThrowIfNull(dispatcher);
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(output);
+
+        var reader = new StreamReader(
+            input,
+            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+            detectEncodingFromByteOrderMarks: false,
+            bufferSize: 4096,
+            leaveOpen: true);
+        var writer = new StreamWriter(output, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), 4096, leaveOpen: true)
+        {
+            AutoFlush = false,
+            NewLine = "\n",
+        };
+
+        return new StdioTransport(dispatcher, reader, writer, ownsReaderWriter: true);
     }
 
     /// <summary>
     /// Creates a transport bound to the process standard input and standard output.
     /// </summary>
     /// <param name="dispatcher">Routes each parsed request to its handler.</param>
-    /// <returns>A transport that reads from <see cref="Console.In"/> and writes to <see cref="Console.Out"/>.</returns>
+    /// <returns>A transport that reads UTF-8 requests from standard input and writes UTF-8 responses to standard output.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="dispatcher"/> is <c>null</c>.</exception>
     public static StdioTransport ForConsole(McpRequestDispatcher dispatcher)
     {
         ArgumentNullException.ThrowIfNull(dispatcher);
 
-        // Console.Out is not a StreamWriter, so it has no AutoFlush setting; WriteResponseAsync flushes explicitly.
-        return new StdioTransport(dispatcher, Console.In, Console.Out);
+        // Raw process streams bypass Console.InputEncoding/OutputEncoding, which default to the OEM code page on Windows.
+        return ForStreams(dispatcher, Console.OpenStandardInput(), Console.OpenStandardOutput());
     }
 
     /// <summary>
@@ -85,12 +126,18 @@ public sealed class StdioTransport : IAsyncDisposable
     }
 
     /// <summary>
-    /// Releases the write gate. Does not dispose the underlying streams.
+    /// Releases the write gate. Disposes the reader and writer created by <see cref="ForStreams"/>; never the underlying streams.
     /// </summary>
     /// <remarks>Dispose after <see cref="RunAsync"/> has returned; disposing while it runs is not supported.</remarks>
     /// <returns>A completed task.</returns>
     public ValueTask DisposeAsync()
     {
+        if (_ownsReaderWriter)
+        {
+            _input.Dispose();
+            _output.Dispose();
+        }
+
         _writeGate.Dispose();
         return ValueTask.CompletedTask;
     }
