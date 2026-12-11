@@ -9,6 +9,11 @@ namespace AspireMcpServer.Tools;
 public static class ToolSchemas
 {
     /// <summary>
+    /// Maximum length, in UTF-16 code units, of a string argument read by <see cref="GetRequiredString"/>.
+    /// </summary>
+    public const int MaxStringArgumentLength = 256;
+
+    /// <summary>
     /// Schema for tools that take no arguments.
     /// </summary>
     public static readonly JsonElement Empty = Parse("""
@@ -28,6 +33,8 @@ public static class ToolSchemas
           "properties": {
             "resourceName": {
               "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
               "description": "Resource name as declared in the AppHost"
             }
           },
@@ -45,6 +52,8 @@ public static class ToolSchemas
           "properties": {
             "resourceName": {
               "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
               "description": "Resource name as declared in the AppHost"
             },
             "maxLines": {
@@ -63,22 +72,43 @@ public static class ToolSchemas
     /// </summary>
     /// <param name="arguments">Tool arguments as sent by the client.</param>
     /// <param name="propertyName">Name of the property to read.</param>
-    /// <returns>The string value.</returns>
+    /// <returns>The string value exactly as sent; it is not trimmed.</returns>
     /// <exception cref="ArgumentException">
-    /// The property is missing, <c>null</c>, or not a string. The exception's parameter name is <paramref name="propertyName"/>.
+    /// The property is missing, <c>null</c>, or not a string; is empty or whitespace only; is longer than
+    /// <see cref="MaxStringArgumentLength"/> characters; or contains a control character. The exception's parameter name
+    /// is <paramref name="propertyName"/>. The message never includes the argument value.
     /// </exception>
     public static string GetRequiredString(JsonElement arguments, string propertyName)
     {
         ArgumentNullException.ThrowIfNull(propertyName);
 
-        if (arguments.ValueKind == JsonValueKind.Object
-            && arguments.TryGetProperty(propertyName, out var value)
-            && value.ValueKind == JsonValueKind.String)
+        if (arguments.ValueKind != JsonValueKind.Object
+            || !arguments.TryGetProperty(propertyName, out var value)
+            || value.ValueKind != JsonValueKind.String)
         {
-            return value.GetString()!;
+            throw new ArgumentException($"Required string argument '{propertyName}' is missing or not a string.", propertyName);
         }
 
-        throw new ArgumentException($"Required string argument '{propertyName}' is missing or not a string.", propertyName);
+        var result = value.GetString()!;
+
+        if (string.IsNullOrWhiteSpace(result))
+        {
+            throw new ArgumentException($"Argument '{propertyName}' must not be empty or whitespace.", propertyName);
+        }
+
+        if (result.Length > MaxStringArgumentLength)
+        {
+            throw new ArgumentException(
+                $"Argument '{propertyName}' must be at most {MaxStringArgumentLength} characters (got {result.Length}).",
+                propertyName);
+        }
+
+        if (result.Any(char.IsControl))
+        {
+            throw new ArgumentException($"Argument '{propertyName}' must not contain control characters.", propertyName);
+        }
+
+        return result;
     }
 
     /// <summary>
