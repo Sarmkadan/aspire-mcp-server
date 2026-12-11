@@ -98,6 +98,74 @@ public sealed class AspireMcpServerGuardTests
         Assert.Throws<ArgumentException>(() => registry.TryGet(null!, out _));
     }
 
+    [Fact]
+    public void Constructor_EmptySecretKeyPatterns_ThrowsArgumentException()
+    {
+        var options = new AspireMcpServerOptions();
+        options.SecretKeyPatterns.Clear();
+
+        var ex = Assert.Throws<ArgumentException>(() => CreateServer(new McpToolRegistry(), options));
+
+        Assert.Equal("options", ex.ParamName);
+        Assert.Contains("SecretKeyPatterns", ex.Message);
+    }
+
+    [Fact]
+    public void Constructor_MaxLogLinesAboveLimit_ThrowsArgumentException()
+    {
+        var options = new AspireMcpServerOptions { MaxLogLines = 10_001 };
+
+        var ex = Assert.Throws<ArgumentException>(() => CreateServer(new McpToolRegistry(), options));
+
+        Assert.Contains("MaxLogLines", ex.Message);
+    }
+
+    [Fact]
+    public void Constructor_UndefinedTransport_ThrowsArgumentException()
+    {
+        var options = new AspireMcpServerOptions { Transport = (McpTransport)42 };
+
+        Assert.Throws<ArgumentException>(() => CreateServer(new McpToolRegistry(), options));
+    }
+
+    [Fact]
+    public void Constructor_InvalidServerVersion_ThrowsArgumentException()
+    {
+        var options = new AspireMcpServerOptions { ServerVersion = "v1" };
+
+        var ex = Assert.Throws<ArgumentException>(() => CreateServer(new McpToolRegistry(), options));
+
+        Assert.Contains("ServerVersion", ex.Message);
+    }
+
+    [Fact]
+    public void Constructor_HttpTransportWithNullPath_ThrowsArgumentExceptionNotNullReference()
+    {
+        var options = new AspireMcpServerOptions { Transport = McpTransport.Http, HttpPath = null! };
+
+        var ex = Assert.Throws<ArgumentException>(() => CreateServer(new McpToolRegistry(), options));
+
+        Assert.Equal("options", ex.ParamName);
+    }
+
+    [Fact]
+    public void Constructor_MultipleViolations_ReportsAllInOneMessage()
+    {
+        var options = new AspireMcpServerOptions { ServerVersion = "v1" };
+        options.SecretKeyPatterns.Clear();
+
+        var ex = Assert.Throws<ArgumentException>(() => CreateServer(new McpToolRegistry(), options));
+
+        Assert.Contains("ServerVersion", ex.Message);
+        Assert.Contains("SecretKeyPatterns", ex.Message);
+    }
+
+    [Fact]
+    public async Task Constructor_DefaultOptions_DoesNotThrow()
+    {
+        await using var _ = CreateServer(new McpToolRegistry(), new AspireMcpServerOptions());
+    }
+
     private static AspireMcpServer CreateServer(IMcpToolRegistry tools, AspireMcpServerOptions options)
     {
         // Input ends immediately, so a started transport never touches the console.

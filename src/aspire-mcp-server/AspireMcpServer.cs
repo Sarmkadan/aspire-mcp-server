@@ -40,6 +40,13 @@ public sealed class AspireMcpServer : IAspireMcpServer
     /// Sends start, stop and restart commands to resources. Required when <see cref="AspireMcpServerOptions.AllowMutations"/>
     /// is <c>true</c>; otherwise it is not used.
     /// </param>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="options"/> violates a rule of <see cref="AspireMcpServerOptionsValidator"/>, such as an empty
+    /// <see cref="AspireMcpServerOptions.SecretKeyPatterns"/>, a <see cref="AspireMcpServerOptions.MaxLogLines"/> outside its
+    /// range, an undefined <see cref="AspireMcpServerOptions.Transport"/>, or a non-SemVer <see cref="AspireMcpServerOptions.ServerVersion"/>.
+    /// The message lists every violation. A null or relative <see cref="AspireMcpServerOptions.HttpPath"/> is rejected
+    /// when the transport is <see cref="McpTransport.Http"/>.
+    /// </exception>
     public AspireMcpServer(
         IAppModelProvider appModel,
         IMcpToolRegistry tools,
@@ -71,9 +78,15 @@ public sealed class AspireMcpServer : IAspireMcpServer
             throw new ArgumentException("Server name must not be null or whitespace.", nameof(options));
         }
 
-        if (options.Transport == McpTransport.Http && !options.HttpPath.StartsWith('/'))
+        if (options.Transport == McpTransport.Http && (options.HttpPath is null || !options.HttpPath.StartsWith('/')))
         {
             throw new ArgumentException($"HTTP path '{options.HttpPath}' must start with '/'.", nameof(options));
+        }
+
+        var failures = AspireMcpServerOptionsValidator.Validate(options);
+        if (failures.Count > 0)
+        {
+            throw new ArgumentException("Invalid server options: " + string.Join(" ", failures), nameof(options));
         }
 
         _appModel = appModel;
