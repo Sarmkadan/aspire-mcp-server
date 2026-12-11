@@ -85,7 +85,7 @@ public sealed class SecretRedactorTests
     [Fact]
     public void Redact_ResourceSnapshot_ReturnsCopyWithRedactedEnvironment()
     {
-        var redactor = new SecretRedactor(new AspireMcpServerOptions());
+        var redactor = new SecretRedactor(new AspireMcpServerOptions { IncludeEnvironment = true });
         var endpoints = new List<ResourceEndpoint>
         {
             new("http", "http", "http://localhost:5000"),
@@ -124,5 +124,76 @@ public sealed class SecretRedactorTests
         var redacted = redactor.Redact(new Dictionary<string, string>());
 
         Assert.Empty(redacted);
+    }
+
+    [Fact]
+    public void Redact_ResourceSnapshot_IncludeEnvironmentFalse_ReturnsEmptyEnvironment()
+    {
+        var redactor = new SecretRedactor(new AspireMcpServerOptions { IncludeEnvironment = false });
+        var endpoints = new List<ResourceEndpoint>
+        {
+            new("http", "http", "http://localhost:5000"),
+        };
+        var dependsOn = new List<string> { "postgres" };
+        var snapshot = new ResourceSnapshot(
+            "api",
+            "Project",
+            "Running",
+            endpoints,
+            new Dictionary<string, string>
+            {
+                ["API_KEY"] = "test-api-key",
+                ["PORT"] = "8080",
+            },
+            dependsOn);
+
+        var redacted = redactor.Redact(snapshot);
+
+        Assert.Empty(redacted.Environment);
+        Assert.Equal("api", redacted.Name);
+        Assert.Equal(endpoints, redacted.Endpoints);
+        Assert.Equal(dependsOn, redacted.DependsOn);
+        Assert.Equal(2, snapshot.Environment.Count);
+    }
+
+    [Fact]
+    public void Redact_ResourceSnapshot_IncludeEnvironmentTrue_KeepsKeysAndRedactsSecrets()
+    {
+        var redactor = new SecretRedactor(new AspireMcpServerOptions { IncludeEnvironment = true });
+        var snapshot = new ResourceSnapshot(
+            "api",
+            "Project",
+            "Running",
+            [],
+            new Dictionary<string, string>
+            {
+                ["API_KEY"] = "test-api-key",
+                ["PORT"] = "8080",
+            },
+            []);
+
+        var redacted = redactor.Redact(snapshot);
+
+        Assert.Equal(["API_KEY", "PORT"], redacted.Environment.Keys.Order());
+        Assert.Equal("***", redacted.Environment["API_KEY"]);
+        Assert.Equal("8080", redacted.Environment["PORT"]);
+    }
+
+    [Fact]
+    public void IncludeEnvironment_IsSnapshottedAtConstruction()
+    {
+        var options = new AspireMcpServerOptions { IncludeEnvironment = false };
+        var redactor = new SecretRedactor(options);
+        options.IncludeEnvironment = true;
+        var snapshot = new ResourceSnapshot(
+            "api",
+            "Project",
+            "Running",
+            [],
+            new Dictionary<string, string> { ["PORT"] = "8080" },
+            []);
+
+        Assert.False(redactor.IncludeEnvironment);
+        Assert.Empty(redactor.Redact(snapshot).Environment);
     }
 }

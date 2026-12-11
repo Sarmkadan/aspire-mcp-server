@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using AspireMcpServer.Model;
 
 namespace AspireMcpServer;
@@ -9,6 +10,11 @@ namespace AspireMcpServer;
 /// should call <see cref="Redact(ResourceSnapshot)"/> on any snapshot they return and must not
 /// bypass it by reading raw values from the app model.
 /// </para>
+/// <para>
+/// When <see cref="IncludeEnvironment"/> is <c>false</c>, <see cref="Redact(ResourceSnapshot)"/> also
+/// drops all environment variables, secret or not, so the default configuration does not expose
+/// non-secret values such as hostnames or feature flags.
+/// </para>
 /// </summary>
 public sealed class SecretRedactor
 {
@@ -18,20 +24,30 @@ public sealed class SecretRedactor
     public const string RedactedValue = "***";
 
     private readonly string[] _patterns;
+    private readonly bool _includeEnvironment;
 
     /// <summary>
     /// Creates a redactor that uses the secret key patterns from <paramref name="options"/>.
-    /// The patterns are copied at construction time; later changes to the options are not seen.
+    /// The patterns and <see cref="AspireMcpServerOptions.IncludeEnvironment"/> are copied at construction time;
+    /// later changes to the options are not seen.
     /// Empty or whitespace-only patterns are ignored, since they would match every key.
     /// </summary>
-    /// <param name="options">Server options whose <see cref="AspireMcpServerOptions.SecretKeyPatterns"/> are snapshotted.</param>
+    /// <param name="options">Server options whose <see cref="AspireMcpServerOptions.SecretKeyPatterns"/> and
+    /// <see cref="AspireMcpServerOptions.IncludeEnvironment"/> are snapshotted.</param>
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     public SecretRedactor(AspireMcpServerOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
 
         _patterns = [.. options.SecretKeyPatterns.Where(static p => !string.IsNullOrWhiteSpace(p))];
+        _includeEnvironment = options.IncludeEnvironment;
     }
+
+    /// <summary>
+    /// Whether <see cref="Redact(ResourceSnapshot)"/> keeps environment variables. When <c>false</c>,
+    /// snapshots are returned with an empty environment.
+    /// </summary>
+    public bool IncludeEnvironment => _includeEnvironment;
 
     /// <summary>
     /// Determines whether a key is considered secret.
@@ -97,15 +113,23 @@ public sealed class SecretRedactor
     }
 
     /// <summary>
-    /// Returns a copy of a resource snapshot whose environment has been redacted.
-    /// All other fields are carried over unchanged.
+    /// Returns a copy of a resource snapshot whose environment has been redacted, or emptied when
+    /// <see cref="IncludeEnvironment"/> is <c>false</c>. All other fields are carried over unchanged.
     /// </summary>
     /// <param name="snapshot">Snapshot to redact.</param>
-    /// <returns>A new snapshot with secret environment values replaced by <see cref="RedactedValue"/>.</returns>
+    /// <returns>
+    /// A new snapshot with an empty environment when <see cref="IncludeEnvironment"/> is <c>false</c>;
+    /// otherwise one with secret environment values replaced by <see cref="RedactedValue"/>.
+    /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="snapshot"/> is <c>null</c>.</exception>
     public ResourceSnapshot Redact(ResourceSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
+
+        if (!_includeEnvironment)
+        {
+            return snapshot with { Environment = ReadOnlyDictionary<string, string>.Empty };
+        }
 
         return snapshot with { Environment = Redact(snapshot.Environment) };
     }

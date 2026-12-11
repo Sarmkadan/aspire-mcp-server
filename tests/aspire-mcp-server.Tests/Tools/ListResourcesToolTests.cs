@@ -76,13 +76,41 @@ public sealed class ListResourcesToolTests
                 ["PORT"] = "8080",
             },
             []));
-        var descriptor = ListResourcesTool.Create(provider, new SecretRedactor(new AspireMcpServerOptions()));
+        var descriptor = ListResourcesTool.Create(
+            provider,
+            new SecretRedactor(new AspireMcpServerOptions { IncludeEnvironment = true }));
 
         var result = await descriptor.Handler(EmptyArguments(), CancellationToken.None);
 
         var environment = result.GetProperty("resources")[0].GetProperty("environment");
         Assert.Equal("***", environment.GetProperty("DB_PASSWORD").GetString());
         Assert.Equal("8080", environment.GetProperty("PORT").GetString());
+        Assert.DoesNotContain("hunter2", result.GetRawText());
+    }
+
+    [Fact]
+    public async Task Handler_DefaultOptions_OmitsEnvironmentValues()
+    {
+        var provider = new InMemoryAppModelProvider("test-app");
+        provider.AddOrUpdate(new ResourceSnapshot(
+            "api",
+            "Project",
+            "Running",
+            [],
+            new Dictionary<string, string>
+            {
+                ["DB_PASSWORD"] = "hunter2",
+                ["PORT"] = "8080",
+            },
+            []));
+        var descriptor = ListResourcesTool.Create(provider, new SecretRedactor(new AspireMcpServerOptions()));
+
+        var result = await descriptor.Handler(EmptyArguments(), CancellationToken.None);
+
+        var environment = result.GetProperty("resources")[0].GetProperty("environment");
+        Assert.Equal(JsonValueKind.Object, environment.ValueKind);
+        Assert.Empty(environment.EnumerateObject());
+        Assert.DoesNotContain("8080", result.GetRawText());
         Assert.DoesNotContain("hunter2", result.GetRawText());
     }
 
